@@ -168,12 +168,16 @@ async function settle(tasks: Promise<unknown>): Promise<void> {
   }
 }
 
-/** Every chain from `buildCommands`, concurrently. The first failure cancels the rest. */
+/** Builds shared storage before running the Worker build chains concurrently. */
 async function buildAll(ctx: Context, config: DeploymentConfig, catalog: GatekeeperCatalog): Promise<void> {
   const chains = buildCommands(config, catalog);
   const limit = concurrencyLimit();
-  ctx.out.log(`\nBuilding ${chains.length} packages, ${Math.min(limit, chains.length)} at a time.`);
   const abort = new AbortController();
+  // Context and Workshop resolve typed-storage through dist, which may exist from a previous pin.
+  await build(ctx, {
+    args: ["--dir", "cloudflare-os", "exec", "vp", "run", "-F", "@gadgets/typed-storage", "--no-cache", "build"],
+  }, abort.signal);
+  ctx.out.log(`\nBuilding ${chains.length} packages, ${Math.min(limit, chains.length)} at a time.`);
   await settle(mapConcurrent(chains, limit, async (chain) => {
     try {
       for (const step of chain) await build(ctx, step, abort.signal);

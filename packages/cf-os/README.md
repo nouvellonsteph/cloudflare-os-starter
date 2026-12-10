@@ -35,6 +35,8 @@ Every command takes `--config <path>` (default: `deployment.jsonc` in the projec
 
 Optionally, instead of signing in, set `CLOUDFLARE_API_TOKEN` to a token with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read (Edit, for `init` to add a One-time PIN provider), plus Read on Workers Scripts, Workers KV Storage, Workers R2 Storage, AI Gateway, Zone and DNS. `deploy` needs one or the other: before it builds, it reads each Worker it is about to deploy over, with Workers Scripts Read.
 
+Both `check` and `deploy` rebuild the pinned `@gadgets/typed-storage` package before building the Workers. Context and Workshop load its compiled output.
+
 ## Taking over a hosted instance
 
 ```sh
