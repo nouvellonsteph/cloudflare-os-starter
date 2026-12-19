@@ -186,6 +186,11 @@ const resourcePaths = [
   "resources.blueprintContentBucket",
 ];
 
+const optionalResourcePaths = [
+  "resources.urlIdsKvNamespaceId",
+  "resources.feedbackImagesBucket",
+];
+
 function valueAt(object: DeploymentConfig, path: string): unknown {
   return path.split(".").reduce<unknown>(
     (value, key) => (value as Record<string, unknown> | undefined)?.[key], object);
@@ -303,6 +308,22 @@ export function validateConfig(config: DeploymentConfig): DeploymentConfig {
     if (value === undefined || value !== null && (typeof value !== "string" || !value)) {
       throw new Error(`Deployment resource must be null or a non-empty string: ${path}`);
     }
+  }
+
+  for (const path of optionalResourcePaths) {
+    const value = valueAt(config, path);
+    if (value !== undefined && value !== null && (typeof value !== "string" || !value.trim())) {
+      throw new Error(`Deployment resource must be null or a non-empty string: ${path}`);
+    }
+  }
+  const { urlIdsKvNamespaceId, blueprintContentBucket, feedbackImagesBucket } = config.resources;
+  if (urlIdsKvNamespaceId && [
+    config.context.kvNamespaceId, config.resources.blueprintsKvNamespaceId, config.resources.avatarsKvNamespaceId,
+  ].includes(urlIdsKvNamespaceId)) {
+    throw new Error("resources.urlIdsKvNamespaceId must use a separate KV namespace.");
+  }
+  if (feedbackImagesBucket && feedbackImagesBucket === blueprintContentBucket) {
+    throw new Error("resources.feedbackImagesBucket must use a separate R2 bucket.");
   }
 
   let activeConfig: DeploymentConfig = config.aiGateway.enabled
@@ -829,15 +850,23 @@ export function generateConfigs(
       entrypoint: "GatekeeperVendor",
     })),
   ];
+  // Only add resources declared by the pin. Use this deployment's explicit identifiers or let
+  // Wrangler provision by Worker and binding; never copy upstream development storage names.
+  const hasUrlIds = workshop.kv_namespaces?.some(({ binding }) => binding === "URL_IDS");
+  const hasFeedbackImages = workshop.r2_buckets?.some(({ binding }) => binding === "FEEDBACK_IMAGES");
   workshop.kv_namespaces = [
     { binding: "BLUEPRINTS", ...(config.resources.blueprintsKvNamespaceId
       ? { id: config.resources.blueprintsKvNamespaceId } : {}) },
     { binding: "AVATARS", ...(config.resources.avatarsKvNamespaceId
       ? { id: config.resources.avatarsKvNamespaceId } : {}) },
+    ...(hasUrlIds ? [{ binding: "URL_IDS", ...(config.resources.urlIdsKvNamespaceId
+      ? { id: config.resources.urlIdsKvNamespaceId } : {}) }] : []),
   ];
   workshop.r2_buckets = [
     { binding: "BLUEPRINT_CONTENT", ...(config.resources.blueprintContentBucket
       ? { bucket_name: config.resources.blueprintContentBucket } : {}) },
+    ...(hasFeedbackImages ? [{ binding: "FEEDBACK_IMAGES", ...(config.resources.feedbackImagesBucket
+      ? { bucket_name: config.resources.feedbackImagesBucket } : {}) }] : []),
   ];
   // The router serves the frontend, and it is the only Worker with a public route.
   delete workshop.assets;

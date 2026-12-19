@@ -92,6 +92,14 @@ function kvPaths(config: DeploymentConfig) {
     ["context.kvNamespaceId", config.context.kvNamespaceId],
     ["resources.blueprintsKvNamespaceId", config.resources.blueprintsKvNamespaceId],
     ["resources.avatarsKvNamespaceId", config.resources.avatarsKvNamespaceId],
+    ["resources.urlIdsKvNamespaceId", config.resources.urlIdsKvNamespaceId],
+  ] as const;
+}
+
+function bucketPaths(config: DeploymentConfig) {
+  return [
+    ["resources.blueprintContentBucket", config.resources.blueprintContentBucket],
+    ["resources.feedbackImagesBucket", config.resources.feedbackImagesBucket],
   ] as const;
 }
 
@@ -115,7 +123,7 @@ function startReads(client: CloudflareClient, config: DeploymentConfig): Account
     accessApps: started(client.listAccessApps(config.accountId)),
     // Only explicit IDs: null asks wrangler to provision, which needs nothing to exist yet.
     ...(kvPaths(config).some(([, id]) => id) ? { kvNamespaces: started(client.listKvNamespaces(config.accountId)) } : {}),
-    ...(config.resources.blueprintContentBucket ? { buckets: started(client.listR2Buckets(config.accountId)) } : {}),
+    ...(bucketPaths(config).some(([, bucket]) => bucket) ? { buckets: started(client.listR2Buckets(config.accountId)) } : {}),
     ...(gatewayToFind(config) ? { gateways: started(client.listAiGateways(config.accountId)) } : {}),
   };
 }
@@ -181,9 +189,13 @@ async function checkStorage(reads: AccountReads, config: DeploymentConfig, probl
       }
     }
   }
-  const bucket = config.resources.blueprintContentBucket;
-  if (bucket && reads.buckets && !(await reads.buckets).includes(bucket)) {
-    problems.push(`resources.blueprintContentBucket: no R2 bucket named ${bucket} in account ${config.accountId}.`);
+  if (reads.buckets) {
+    const buckets = new Set(await reads.buckets);
+    for (const [path, bucket] of bucketPaths(config)) {
+      if (bucket && !buckets.has(bucket)) {
+        problems.push(`${path}: no R2 bucket named ${bucket} in account ${config.accountId}.`);
+      }
+    }
   }
   const gateway = gatewayToFind(config);
   if (gateway && reads.gateways && !(await reads.gateways).some((candidate) => candidate.id === gateway)) {
