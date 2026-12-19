@@ -966,11 +966,11 @@ function ownBuild(pkg: string, task = "build"): string[] {
  * inside one chain run in order, and the chains are independent of each other, so they can run
  * concurrently.
  *
- * Every one goes through `vp run` rather than `pnpm --filter <pkg> build`. Two of the three
+ * Build tasks go through `vp run` rather than `pnpm --filter <pkg> build`. Two of the three
  * submodule targets have no `build` *script* at all any more -- they have a Vite+ *task*, which
  * `pnpm --filter` cannot see -- and `vp run` runs scripts and tasks alike, so one form covers both.
  *
- * `--no-cache` on every one. A cache hit is only as good as its fingerprint, which is cheap to get
+ * Only direct TypeScript checks run outside Vite+. Use `--no-cache` for every Vite+ task. A cache hit is only as good as its fingerprint, which is cheap to get
  * wrong on a build you can re-run and expensive on a deploy you cannot; it is upstream's rule for
  * the same reason (cloudflare-os/scripts/deploy-scripts.test.ts). It also restores the full ambient
  * environment, which is the belt to `workshop-frontend`'s `env: ['VITE_*']` braces: under a *cached*
@@ -983,20 +983,13 @@ function ownBuild(pkg: string, task = "build"): string[] {
  */
 export function buildCommands(config: DeploymentConfig, catalog: GatekeeperCatalog): BuildCommand[][] {
   return [
-    // `build:app` first, and separately. `gatekeeper-context`'s `build` is a package.json script
-    // that spawns `vp run --cache build:app` itself, and the outer `--no-cache` does not reach a
-    // nested invocation carrying its own flag -- measured: the configurator app replayed from
-    // cache. Rebuilding it here from source is what upstream's own `deploy` script does; the
-    // `build` step below then type-checks and replays the bytes this step just wrote.
-    [
-      { args: submoduleBuild("@gadgets/gatekeeper-context", "build:app") },
-      { args: submoduleBuild("@gadgets/gatekeeper-context") },
-    ],
-    // The Scheduler's `build` nests the same cached `vp run build:app`, so it needs the same pair.
-    [
-      { args: submoduleBuild("@gadgets/gatekeeper-scheduler", "build:app") },
-      { args: submoduleBuild("@gadgets/gatekeeper-scheduler") },
-    ],
+    // The upstream build scripts for these two Gatekeepers invoke a nested cached build.
+    // Run their same three steps directly so the generated UI is always the freshly built one.
+    ...["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"].map((pkg) => [
+      { args: submoduleBuild(pkg, "typecheck:app") },
+      { args: submoduleBuild(pkg, "build:app") },
+      { args: ["--dir", "cloudflare-os", "--filter", pkg, "exec", "tsc"] },
+    ]),
     // A type-check only: wrangler's own build command runs capnweb-validate at deploy time.
     [{ args: submoduleBuild("@gadgets/gatekeeper-websearch") }],
     ...(customGatekeeperEnabled(config) ? [[{ args: ownBuild("custom-gatekeeper") }]] : []),

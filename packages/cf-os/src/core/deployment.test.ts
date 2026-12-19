@@ -358,7 +358,7 @@ test("deploys the ambient Scheduler Gatekeeper the hosted flow preinstalls", asy
   const builds = buildCommands(validConfig, catalog).flat()
     .map(({ args }) => args)
     .filter((args) => args.includes("@gadgets/gatekeeper-scheduler"));
-  assert.deepEqual(builds.map((args) => args.at(-1)), ["build:app", "build"]);
+  assert.deepEqual(builds.map((args) => args.at(-1)), ["typecheck:app", "build:app", "tsc"]);
 });
 
 /**
@@ -667,6 +667,7 @@ test("never lets a deploy replay a cached build artifact", () => {
     const command = args.join(" ");
     // `pnpm --filter <pkg> build` cannot see a Vite+ task, and two of the three submodule targets
     // are now tasks rather than scripts. `vp run` runs both.
+    if (args.at(-2) === "exec" && args.at(-1) === "tsc") continue;
     assert.ok(command.includes("vp run"),
       `build step does not go through vp run: ${command}`);
     assert.ok(command.includes("--no-cache"),
@@ -679,15 +680,15 @@ test("never lets a deploy replay a cached build artifact", () => {
   }
 });
 
-test("rebuilds the Context configurator app rather than replaying it", () => {
-  // `gatekeeper-context`'s `build` script spawns `vp run --cache build:app` of its own, which the
-  // outer --no-cache does not reach. Without this step a deploy ships whatever app.txt the cache
-  // last archived.
-  const context = buildCommands(validConfig, catalog).flat()
-    .map(({ args }) => args)
-    .filter((args) => args.includes("@gadgets/gatekeeper-context"));
-  assert.deepEqual(context.map((args) => args.at(-1)), ["build:app", "build"]);
-  assert.ok(context.every((args) => args.at(-2) === "--no-cache"), context.join("\n"));
+test("rebuilds Context and Scheduler from source without entering their nested cache", () => {
+  for (const pkg of ["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"]) {
+    const steps = buildCommands(validConfig, catalog).flat()
+      .map(({ args }) => args)
+      .filter((args) => args.includes(pkg));
+    assert.deepEqual(steps.map((args) => args.at(-1)), ["typecheck:app", "build:app", "tsc"]);
+    assert.ok(steps.slice(0, 2).every((args) => args.at(-2) === "--no-cache"));
+    assert.deepEqual(steps[2].slice(-2), ["exec", "tsc"]);
+  }
 });
 
 test("passes VITE_CF_ACCESS_MODE explicitly rather than inheriting it", () => {
@@ -699,13 +700,13 @@ test("passes VITE_CF_ACCESS_MODE explicitly rather than inheriting it", () => {
 
 test("builds what depends on itself in order, and everything else independently", () => {
   const chains = buildCommands(validConfig, catalog).map((chain) => chain.map(({ args }) => args.join(" ")));
-  // Each nested `build:app` pair stays one chain, in order: `build` replays what `build:app` wrote.
+  // Keep each app typecheck, uncached build and Worker typecheck in one chain.
   for (const pkg of ["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"]) {
     const chain = chains.find((commands) => commands.some((command) => command.includes(pkg)));
-    assert.deepEqual(chain?.map((command) => command.split(" ").at(-1)), ["build:app", "build"], pkg);
+    assert.deepEqual(chain?.map((command) => command.split(" ").at(-1)), ["typecheck:app", "build:app", "tsc"], pkg);
   }
   // Every other package is a chain of its own.
-  assert.deepEqual(chains.map((chain) => chain.length), [2, 2, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(chains.map((chain) => chain.length), [3, 3, 1, 1, 1, 1, 1, 1]);
   // The frontend and the router included: it is the router's deploy, not its build, that reads
   // ../workshop-frontend/dist, and every build finishes before anything deploys.
   const frontend = chains.findIndex((chain) => chain.some((command) => command.includes("workshop-frontend")));
