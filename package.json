@@ -12,6 +12,7 @@
     "cf-os": "cf-os",
     "build": "cf-os install --check && vp run --filter \"!cloudflare-os-starter\" --cache build",
     "test": "cf-os install --check && vp run --filter \"!cloudflare-os-starter\" --cache test",
+    "test:deployment": "cf-os install --check && vp run --filter \"!cloudflare-os-starter\" --no-cache test",
     "lint:check": "vp lint",
     "lint:fix": "vp lint --fix",
     "lint": "pnpm run lint:check && pnpm run build",

@@ -153,6 +153,8 @@ export interface DeploymentConfig {
     blueprintsKvNamespaceId: string | null;
     avatarsKvNamespaceId: string | null;
     blueprintContentBucket: string | null;
+    urlIdsKvNamespaceId?: string | null;
+    feedbackImagesBucket?: string | null;
   };
   observability: DeploymentObservabilityConfig;
   /**

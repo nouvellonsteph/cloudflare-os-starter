@@ -141,7 +141,10 @@
   "resources": {
     "blueprintsKvNamespaceId": null,
     "avatarsKvNamespaceId": null,
-    "blueprintContentBucket": null
+    "blueprintContentBucket": null,
+    // Use separate resources for URL resolution and private feedback attachments.
+    "urlIdsKvNamespaceId": null,
+    "feedbackImagesBucket": null
   },
 
   // Structured custom logs stay enabled. Invocation logs and traces are separate volume controls.

@@ -494,7 +494,7 @@ async function buildAndDeploy(
     for (const [id, generatedConfig] of generatedOutputs(generated)) {
       await writeFile(generatedPath(id), `${JSON.stringify(generatedConfig, null, 2)}\n`);
     }
-    if (check) pnpm(root, ["test"]);
+    if (check) pnpm(root, ["test:deployment"]);
     await deps.build(ctx, config, catalog);
     await deps.deploy(ctx, config, catalog, check);
   } finally {

@@ -186,6 +186,11 @@ const resourcePaths = [
   "resources.blueprintContentBucket",
 ];
 
+const optionalResourcePaths = [
+  "resources.urlIdsKvNamespaceId",
+  "resources.feedbackImagesBucket",
+];
+
 function valueAt(object: DeploymentConfig, path: string): unknown {
   return path.split(".").reduce<unknown>(
     (value, key) => (value as Record<string, unknown> | undefined)?.[key], object);
@@ -303,6 +308,22 @@ export function validateConfig(config: DeploymentConfig): DeploymentConfig {
     if (value === undefined || value !== null && (typeof value !== "string" || !value)) {
       throw new Error(`Deployment resource must be null or a non-empty string: ${path}`);
     }
+  }
+
+  for (const path of optionalResourcePaths) {
+    const value = valueAt(config, path);
+    if (value !== undefined && value !== null && (typeof value !== "string" || !value.trim())) {
+      throw new Error(`Deployment resource must be null or a non-empty string: ${path}`);
+    }
+  }
+  const { urlIdsKvNamespaceId, blueprintContentBucket, feedbackImagesBucket } = config.resources;
+  if (urlIdsKvNamespaceId && [
+    config.context.kvNamespaceId, config.resources.blueprintsKvNamespaceId, config.resources.avatarsKvNamespaceId,
+  ].includes(urlIdsKvNamespaceId)) {
+    throw new Error("resources.urlIdsKvNamespaceId must use a separate KV namespace.");
+  }
+  if (feedbackImagesBucket && feedbackImagesBucket === blueprintContentBucket) {
+    throw new Error("resources.feedbackImagesBucket must use a separate R2 bucket.");
   }
 
   let activeConfig: DeploymentConfig = config.aiGateway.enabled
@@ -829,15 +850,23 @@ export function generateConfigs(
       entrypoint: "GatekeeperVendor",
     })),
   ];
+  // Only add resources declared by the pin. Use this deployment's explicit identifiers or let
+  // Wrangler provision by Worker and binding; never copy upstream development storage names.
+  const hasUrlIds = workshop.kv_namespaces?.some(({ binding }) => binding === "URL_IDS");
+  const hasFeedbackImages = workshop.r2_buckets?.some(({ binding }) => binding === "FEEDBACK_IMAGES");
   workshop.kv_namespaces = [
     { binding: "BLUEPRINTS", ...(config.resources.blueprintsKvNamespaceId
       ? { id: config.resources.blueprintsKvNamespaceId } : {}) },
     { binding: "AVATARS", ...(config.resources.avatarsKvNamespaceId
       ? { id: config.resources.avatarsKvNamespaceId } : {}) },
+    ...(hasUrlIds ? [{ binding: "URL_IDS", ...(config.resources.urlIdsKvNamespaceId
+      ? { id: config.resources.urlIdsKvNamespaceId } : {}) }] : []),
   ];
   workshop.r2_buckets = [
     { binding: "BLUEPRINT_CONTENT", ...(config.resources.blueprintContentBucket
       ? { bucket_name: config.resources.blueprintContentBucket } : {}) },
+    ...(hasFeedbackImages ? [{ binding: "FEEDBACK_IMAGES", ...(config.resources.feedbackImagesBucket
+      ? { bucket_name: config.resources.feedbackImagesBucket } : {}) }] : []),
   ];
   // The router serves the frontend, and it is the only Worker with a public route.
   delete workshop.assets;
@@ -937,11 +966,11 @@ function ownBuild(pkg: string, task = "build"): string[] {
  * inside one chain run in order, and the chains are independent of each other, so they can run
  * concurrently.
  *
- * Every one goes through `vp run` rather than `pnpm --filter <pkg> build`. Two of the three
+ * Build tasks go through `vp run` rather than `pnpm --filter <pkg> build`. Two of the three
  * submodule targets have no `build` *script* at all any more -- they have a Vite+ *task*, which
  * `pnpm --filter` cannot see -- and `vp run` runs scripts and tasks alike, so one form covers both.
  *
- * `--no-cache` on every one. A cache hit is only as good as its fingerprint, which is cheap to get
+ * Only direct TypeScript checks run outside Vite+. Use `--no-cache` for every Vite+ task. A cache hit is only as good as its fingerprint, which is cheap to get
  * wrong on a build you can re-run and expensive on a deploy you cannot; it is upstream's rule for
  * the same reason (cloudflare-os/scripts/deploy-scripts.test.ts). It also restores the full ambient
  * environment, which is the belt to `workshop-frontend`'s `env: ['VITE_*']` braces: under a *cached*
@@ -954,20 +983,13 @@ function ownBuild(pkg: string, task = "build"): string[] {
  */
 export function buildCommands(config: DeploymentConfig, catalog: GatekeeperCatalog): BuildCommand[][] {
   return [
-    // `build:app` first, and separately. `gatekeeper-context`'s `build` is a package.json script
-    // that spawns `vp run --cache build:app` itself, and the outer `--no-cache` does not reach a
-    // nested invocation carrying its own flag -- measured: the configurator app replayed from
-    // cache. Rebuilding it here from source is what upstream's own `deploy` script does; the
-    // `build` step below then type-checks and replays the bytes this step just wrote.
-    [
-      { args: submoduleBuild("@gadgets/gatekeeper-context", "build:app") },
-      { args: submoduleBuild("@gadgets/gatekeeper-context") },
-    ],
-    // The Scheduler's `build` nests the same cached `vp run build:app`, so it needs the same pair.
-    [
-      { args: submoduleBuild("@gadgets/gatekeeper-scheduler", "build:app") },
-      { args: submoduleBuild("@gadgets/gatekeeper-scheduler") },
-    ],
+    // The upstream build scripts for these two Gatekeepers invoke a nested cached build.
+    // Run their same three steps directly so the generated UI is always the freshly built one.
+    ...["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"].map((pkg) => [
+      { args: submoduleBuild(pkg, "typecheck:app") },
+      { args: submoduleBuild(pkg, "build:app") },
+      { args: ["--dir", "cloudflare-os", "--filter", pkg, "exec", "tsc"] },
+    ]),
     // A type-check only: wrangler's own build command runs capnweb-validate at deploy time.
     [{ args: submoduleBuild("@gadgets/gatekeeper-websearch") }],
     ...(customGatekeeperEnabled(config) ? [[{ args: ownBuild("custom-gatekeeper") }]] : []),

@@ -758,3 +758,18 @@ test("reads the Workers at once, and gives the same verdict whichever read finis
   // Of the Workers whose read failed, the first in deploy order is the one named.
   assert.match(refusalOf(await verifyFakeMigrations(cases[3], lateFirst()).result), /could not be read[\s\S]*cf workers deployments list --script-name acme: .*10013/);
 });
+
+test("verifies explicitly selected Workshop URL and feedback stores in the target account", async () => {
+  const deployment = {
+    ...config,
+    resources: { ...config.resources, urlIdsKvNamespaceId: "kv-urls", feedbackImagesBucket: "private-feedback" },
+  };
+  const account = matchingAccount();
+  const paths = (await problems(account, deployment)).map((problem) => problem.split(":")[0]);
+  assert.deepEqual(paths, ["resources.urlIdsKvNamespaceId", "resources.feedbackImagesBucket"]);
+  assert.deepEqual(await problems({
+    ...account,
+    kvNamespaces: [...account.kvNamespaces!, { id: "kv-urls", title: "urls" }],
+    buckets: [...account.buckets!, "private-feedback"],
+  }, deployment), []);
+});

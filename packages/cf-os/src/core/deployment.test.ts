@@ -271,6 +271,7 @@ test("generates Access-mode Workshop, Context, and custom Gatekeeper configs", a
   assert.deepEqual(generated.workshop.kv_namespaces, [
     { binding: "BLUEPRINTS", id: "blueprints-kv-id" },
     { binding: "AVATARS", id: "avatars-kv-id" },
+    { binding: "URL_IDS" },
   ]);
   assert.equal(generated.workshop.r2_buckets![0].bucket_name, "cloudflare-os-blueprints");
   assert.equal(generated.context.name, "acme-cloudflare-os-context");
@@ -357,7 +358,7 @@ test("deploys the ambient Scheduler Gatekeeper the hosted flow preinstalls", asy
   const builds = buildCommands(validConfig, catalog).flat()
     .map(({ args }) => args)
     .filter((args) => args.includes("@gadgets/gatekeeper-scheduler"));
-  assert.deepEqual(builds.map((args) => args.at(-1)), ["build:app", "build"]);
+  assert.deepEqual(builds.map((args) => args.at(-1)), ["typecheck:app", "build:app", "tsc"]);
 });
 
 /**
@@ -645,8 +646,9 @@ test("generates binding-only storage for automatic provisioning", async () => {
   assert.deepEqual(generated.workshop.kv_namespaces, [
     { binding: "BLUEPRINTS" },
     { binding: "AVATARS" },
+    { binding: "URL_IDS" },
   ]);
-  assert.deepEqual(generated.workshop.r2_buckets, [{ binding: "BLUEPRINT_CONTENT" }]);
+  assert.deepEqual(generated.workshop.r2_buckets, [{ binding: "BLUEPRINT_CONTENT" }, { binding: "FEEDBACK_IMAGES" }]);
   assert.deepEqual(generated.context.kv_namespaces, [{ binding: "CONTEXT_COLLECTIONS" }]);
 });
 
@@ -665,6 +667,7 @@ test("never lets a deploy replay a cached build artifact", () => {
     const command = args.join(" ");
     // `pnpm --filter <pkg> build` cannot see a Vite+ task, and two of the three submodule targets
     // are now tasks rather than scripts. `vp run` runs both.
+    if (args.at(-2) === "exec" && args.at(-1) === "tsc") continue;
     assert.ok(command.includes("vp run"),
       `build step does not go through vp run: ${command}`);
     assert.ok(command.includes("--no-cache"),
@@ -677,15 +680,15 @@ test("never lets a deploy replay a cached build artifact", () => {
   }
 });
 
-test("rebuilds the Context configurator app rather than replaying it", () => {
-  // `gatekeeper-context`'s `build` script spawns `vp run --cache build:app` of its own, which the
-  // outer --no-cache does not reach. Without this step a deploy ships whatever app.txt the cache
-  // last archived.
-  const context = buildCommands(validConfig, catalog).flat()
-    .map(({ args }) => args)
-    .filter((args) => args.includes("@gadgets/gatekeeper-context"));
-  assert.deepEqual(context.map((args) => args.at(-1)), ["build:app", "build"]);
-  assert.ok(context.every((args) => args.at(-2) === "--no-cache"), context.join("\n"));
+test("rebuilds Context and Scheduler from source without entering their nested cache", () => {
+  for (const pkg of ["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"]) {
+    const steps = buildCommands(validConfig, catalog).flat()
+      .map(({ args }) => args)
+      .filter((args) => args.includes(pkg));
+    assert.deepEqual(steps.map((args) => args.at(-1)), ["typecheck:app", "build:app", "tsc"]);
+    assert.ok(steps.slice(0, 2).every((args) => args.at(-2) === "--no-cache"));
+    assert.deepEqual(steps[2].slice(-2), ["exec", "tsc"]);
+  }
 });
 
 test("passes VITE_CF_ACCESS_MODE explicitly rather than inheriting it", () => {
@@ -697,13 +700,13 @@ test("passes VITE_CF_ACCESS_MODE explicitly rather than inheriting it", () => {
 
 test("builds what depends on itself in order, and everything else independently", () => {
   const chains = buildCommands(validConfig, catalog).map((chain) => chain.map(({ args }) => args.join(" ")));
-  // Each nested `build:app` pair stays one chain, in order: `build` replays what `build:app` wrote.
+  // Keep each app typecheck, uncached build and Worker typecheck in one chain.
   for (const pkg of ["@gadgets/gatekeeper-context", "@gadgets/gatekeeper-scheduler"]) {
     const chain = chains.find((commands) => commands.some((command) => command.includes(pkg)));
-    assert.deepEqual(chain?.map((command) => command.split(" ").at(-1)), ["build:app", "build"], pkg);
+    assert.deepEqual(chain?.map((command) => command.split(" ").at(-1)), ["typecheck:app", "build:app", "tsc"], pkg);
   }
   // Every other package is a chain of its own.
-  assert.deepEqual(chains.map((chain) => chain.length), [2, 2, 1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(chains.map((chain) => chain.length), [3, 3, 1, 1, 1, 1, 1, 1]);
   // The frontend and the router included: it is the router's deploy, not its build, that reads
   // ../workshop-frontend/dist, and every build finishes before anything deploys.
   const frontend = chains.findIndex((chain) => chain.some((command) => command.includes("workshop-frontend")));
@@ -1243,5 +1246,42 @@ test("refuses the signing key in the file, without repeating it", () => {
       assert.ok(!error.message.includes(key));
       return true;
     });
+  }
+});
+
+
+test("keeps URL IDs and feedback images on distinct deployment-owned resources", async () => {
+  const bases = await baseConfigs();
+  assert.ok(bases.workshop.kv_namespaces?.some(({ binding }) => binding === "URL_IDS"));
+  assert.ok(bases.workshop.r2_buckets?.some(({ binding }) => binding === "FEEDBACK_IMAGES"));
+  const config = variant((c) => {
+    c.resources.urlIdsKvNamespaceId = "acme-only-urls";
+    c.resources.feedbackImagesBucket = "acme-private-feedback";
+  });
+  validateConfig(config);
+  const generated = generateConfigs(config, bases, catalog);
+  assert.deepEqual(generated.workshop.kv_namespaces?.find(({ binding }) => binding === "URL_IDS"),
+    { binding: "URL_IDS", id: "acme-only-urls" });
+  assert.deepEqual(generated.workshop.r2_buckets?.find(({ binding }) => binding === "FEEDBACK_IMAGES"),
+    { binding: "FEEDBACK_IMAGES", bucket_name: "acme-private-feedback" });
+  assert.throws(() => validateConfig(variant((c) => {
+    c.resources.urlIdsKvNamespaceId = c.resources.avatarsKvNamespaceId;
+  })), /separate KV namespace/);
+  assert.throws(() => validateConfig(variant((c) => {
+    c.resources.feedbackImagesBucket = c.resources.blueprintContentBucket;
+  })), /separate R2 bucket/);
+});
+
+test("retains the pinned Workshop and Google migrations without exposing private Workers", async () => {
+  const catalog = await loadCatalog(process.cwd());
+  const generated = generateConfigs(withGoogle, await baseConfigs(), catalog);
+  assert.ok(generated.workshop.migrations?.some(({ tag }) => tag === "v5"));
+  assert.ok(generated.gatekeepers.google.migrations?.some(({ tag }) => tag === "v9"));
+  assert.equal(generated.workshop.vars?.FEEDBACK_REPORTS, undefined);
+  for (const [id, worker] of generatedOutputs(generated)) {
+    if (id === "router") continue;
+    assert.equal(worker.workers_dev, false);
+    assert.equal(worker.preview_urls, false);
+    assert.equal(worker.routes?.length ?? 0, 0);
   }
 });

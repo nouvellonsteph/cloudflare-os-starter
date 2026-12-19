@@ -160,7 +160,9 @@ Wrangler supports [automatic provisioning](https://developers.cloudflare.com/wor
 "resources": {
   "blueprintsKvNamespaceId": null,
   "avatarsKvNamespaceId": null,
-  "blueprintContentBucket": null
+  "blueprintContentBucket": null,
+  "urlIdsKvNamespaceId": null,
+  "feedbackImagesBucket": null
 }
 ```
 
@@ -269,3 +271,14 @@ Moving the submodule past the starter's pin is a review of its own. `npx cf-os@l
 7. If needed, restore the previous gitlink and redeploy, or use [Workers rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) when bindings remain compatible. Neither works across a Durable Object migration: once a pin that adds a `migrations` tag to a Worker's `wrangler.jsonc` has deployed, that Worker can only be repaired forward. The same goes for the Workshop's own storage schema, which no tag reveals: its Overseer migrates each workspace on first open, and the previous code misreads the new shape. Each step is a `version.put(` in `cloudflare-os/packages/workshop-backend/src/storage-schema/overseer-migrations.ts`. Check for new tags and schema versions in step 3, the Workshop's especially, before deploying.
 
 Do not update the submodule blindly. The deploy derives from upstream configs so incompatible base changes remain visible during review and checks.
+
+
+### Workshop URL and feedback resources
+
+Pins declaring `URL_IDS` or `FEEDBACK_IMAGES` use independent, deployment-owned resources.
+`resources.urlIdsKvNamespaceId` selects the URL lookup KV namespace;
+`resources.feedbackImagesBucket` selects the private feedback image R2 bucket.
+An omitted field or `null` lets Wrangler provision solely for that Worker and binding.
+If taking over a live instance, inspect the actual Workshop bindings and set the existing
+IDs/names explicitly before deploying. Do not infer ownership from a resource name.
+Neither binding enables feedback; it remains off in this starter.
